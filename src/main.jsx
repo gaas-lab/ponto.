@@ -7,7 +7,7 @@ import { saldoDia, saldoMes } from './lib/balance.js';
 import './styles.css';
 import './design.css';
 
-const DEFAULT_WORK_MINUTES = 8 * 60;
+const DEFAULT_WORK_MINUTES = 8 * 60 + 48;
 const BREAK_MINUTES = 60;
 const KEY = 'ponto-days-v1';
 const PROFILE_KEY = 'ponto-profile-v1';
