@@ -12,8 +12,12 @@ create table if not exists public.attendance_records (
 create table if not exists public.app_settings (
   id integer primary key check (id = 1),
   work_minutes integer not null default 528 check (work_minutes between 1 and 1440),
+  future_work_minutes integer not null default 480 check (future_work_minutes between 1 and 1440),
+  effective_from date not null default date '2026-12-16',
   updated_at timestamptz not null default now()
 );
+alter table public.app_settings add column if not exists future_work_minutes integer not null default 480 check (future_work_minutes between 1 and 1440);
+alter table public.app_settings add column if not exists effective_from date not null default date '2026-12-16';
 insert into public.app_settings (id, work_minutes) values (1, 528) on conflict (id) do nothing;
 alter table public.app_settings enable row level security;
 grant select, insert, update on public.app_settings to authenticated;

@@ -46,7 +46,7 @@ saldo do dia = tempo trabalhado − carga horária global
 
 O saldo é fechado quando as quatro batidas estão registradas. Dias incompletos aparecem como em andamento e ficam fora do saldo acumulado. Se o intervalo ainda não foi concluído, a previsão de saída considera uma hora.
 
-A carga horária global começa em **8h48min** e pode ser ajustada pela conta master. Essa conta também pode consultar registros de todos os usuários e apagar os registros de um mês para a conta selecionada. As permissões são aplicadas na interface e no banco de dados.
+A jornada global é de **8h48min até 15/12/2026** e passa a **8h a partir de 16/12/2026**. A conta master pode ajustar a nova jornada e sua data de vigência; os dias anteriores permanecem calculados com a regra histórica de 8h48min. Essa conta também pode consultar registros de todos os usuários e apagar os registros de um mês para a conta selecionada. As permissões são aplicadas na interface e no banco de dados.
 
 > A conta master autorizada atualmente é `gaasbrel@gmail.com`. Se o endereço mudar, atualize as verificações em `src/main.jsx` e `supabase/setup.sql`.
 

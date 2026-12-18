@@ -3,11 +3,13 @@ import { createRoot } from 'react-dom/client';
 import { ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, Clock3, Download, FileSpreadsheet, FileText, Info, LogOut, Moon, Sun, UserRound, X, Upload, Trash2, History, Bell } from 'lucide-react';
 import { AuthScreen, PasswordRecoveryScreen, ProfileModal } from './components/Account.jsx';
 import { isSupabaseConfigured, supabase } from './lib/supabase.js';
-import { saldoDia, saldoMes } from './lib/balance.js';
+import { saldoDia } from './lib/balance.js';
 import './styles.css';
 import './design.css';
 
 const DEFAULT_WORK_MINUTES = 8 * 60 + 48;
+const DEFAULT_EFFECTIVE_FROM = '2026-12-16';
+const DEFAULT_EFFECTIVE_WORK_MINUTES = 8 * 60;
 const BREAK_MINUTES = 60;
 const KEY = 'ponto-days-v1';
 const PROFILE_KEY = 'ponto-profile-v1';
@@ -75,8 +77,9 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
     return () => window.clearInterval(timer);
   }, []);
   const isMasterAdmin = session.user.email?.toLowerCase() === 'gaasbrel@gmail.com';
-  const [workMinutes, setWorkMinutes] = useState(DEFAULT_WORK_MINUTES);
-  const [workMinutesInput, setWorkMinutesInput] = useState('08:48');
+  const [workMinutes, setWorkMinutes] = useState(DEFAULT_EFFECTIVE_WORK_MINUTES);
+  const [workMinutesInput, setWorkMinutesInput] = useState('08:00');
+  const [workEffectiveFrom, setWorkEffectiveFrom] = useState(DEFAULT_EFFECTIVE_FROM);
   const [workMinutesBusy, setWorkMinutesBusy] = useState(false);
   const [workMinutesMessage, setWorkMinutesMessage] = useState('');
   const [workMinutesError, setWorkMinutesError] = useState('');
@@ -84,17 +87,19 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
   useEffect(() => {
     let active = true;
     const loadWorkMinutes = async () => {
-      const { data, error } = await supabase.from('app_settings').select('work_minutes').eq('id', 1).maybeSingle();
+      const { data, error } = await supabase.from('app_settings').select('future_work_minutes,effective_from').eq('id', 1).maybeSingle();
       if (!active) return;
-      if (!error && Number.isInteger(data?.work_minutes) && data.work_minutes > 0) {
-        setWorkMinutes(data.work_minutes);
-        setWorkMinutesInput(formatWorkTimeInput(data.work_minutes));
+      if (!error && Number.isInteger(data?.future_work_minutes) && data.future_work_minutes > 0) {
+        setWorkMinutes(data.future_work_minutes);
+        setWorkMinutesInput(formatWorkTimeInput(data.future_work_minutes));
+        if (data.effective_from) setWorkEffectiveFrom(data.effective_from);
       }
     };
     loadWorkMinutes();
     const channel = supabase.channel('app-settings-work-minutes').on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings', filter: 'id=eq.1' }, (payload) => {
-      const next = payload.new?.work_minutes;
+      const next = payload.new?.future_work_minutes;
       if (Number.isInteger(next) && next > 0) { setWorkMinutes(next); setWorkMinutesInput(formatWorkTimeInput(next)); }
+      if (payload.new?.effective_from) setWorkEffectiveFrom(payload.new.effective_from);
     }).subscribe();
     return () => { active = false; supabase.removeChannel(channel); };
   }, []);
@@ -103,11 +108,11 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
     if (!isMasterAdmin) return;
     const [hours, minutes] = workMinutesInput.split(':').map(Number);
     const next = hours * 60 + minutes;
-    if (!Number.isInteger(next) || next < 1 || next > 1440 || minutes > 59) { setWorkMinutesError('Informe uma jornada entre 00:01 e 24:00.'); return; }
+    if (!Number.isInteger(next) || next < 1 || next > 1440 || minutes > 59 || !workEffectiveFrom) { setWorkMinutesError('Informe uma jornada válida e a data de início.'); return; }
     setWorkMinutesBusy(true); setWorkMinutesError(''); setWorkMinutesMessage('');
-    const { error } = await supabase.from('app_settings').upsert({ id: 1, work_minutes: next }, { onConflict: 'id' });
+    const { error } = await supabase.from('app_settings').upsert({ id: 1, future_work_minutes: next, effective_from: workEffectiveFrom }, { onConflict: 'id' });
     if (error) setWorkMinutesError(error.message || 'Não foi possível salvar a carga horária.');
-    else { setWorkMinutes(next); setWorkMinutesMessage('Carga horária atualizada para todos os usuários.'); }
+    else { setWorkMinutes(next); setWorkMinutesMessage('Jornada atualizada para todos os usuários a partir da data informada.'); }
     setWorkMinutesBusy(false);
   }
   const [month, setMonth] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
@@ -125,7 +130,7 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
   const [adminUsers, setAdminUsers] = useState([]);
   const [adminUsersError, setAdminUsersError] = useState('');
   const activeUser = isMasterAdmin ? viewingUser : { id: session.user.id, email: session.user.email, full_name: session.user.user_metadata?.full_name || 'Meus pontos' };
-  const WORK_MINUTES = workMinutes;
+  const workMinutesFor = (key) => key < workEffectiveFrom ? DEFAULT_WORK_MINUTES : workMinutes;
   const isViewingOwnData = activeUser.id === session.user.id;
   const userDaysKey = `${KEY}:${activeUser.id}`;
   const [days, setDays] = useState({});
@@ -318,8 +323,8 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
   const totalWorked = monthEntries.reduce((sum, [, record]) => sum + workedMinutes(record.marks), 0);
   const completedMonthEntries = monthEntries.filter(([, record]) => record.marks.length === 4);
   const workedDays = completedMonthEntries.length;
-  const monthlyBalance = completedMonthEntries.reduce((sum, [, record]) => sum + workedMinutes(record.marks) - WORK_MINUTES, 0);
-  const companyMonthlyBalance = saldoMes(completedMonthEntries.map(([, record]) => record.marks));
+  const monthlyBalance = completedMonthEntries.reduce((sum, [key, record]) => sum + workedMinutes(record.marks) - workMinutesFor(key), 0);
+  const companyMonthlyBalance = completedMonthEntries.reduce((sum, [key, record]) => sum + saldoDia(record.marks, workMinutesFor(key)), 0);
   const openDay = selected ? days[dateKey(selected)] || { marks: [] } : null;
   const workedToday = days[dateKey(today)] ? workedMinutes(days[dateKey(today)].marks) : 0;
   const todayMarks = days[dateKey(today)]?.marks || [];
@@ -342,10 +347,10 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
   }
   function markLabel(index) { return ['Entrada', 'Saída para almoço', 'Volta do almoço', 'Fim do expediente'][index] || 'Batida'; }
   function nextMark(marks) { return marks.length < 4 ? markLabel(marks.length) : null; }
-  function expectedExit(marks) {
+  function expectedExit(marks, key = dateKey(today)) {
     if (!marks.length) return null;
     const actualBreak = breakLength(marks);
-    return minutesToTime(parseTime(marks[0]) + WORK_MINUTES + (actualBreak ?? BREAK_MINUTES));
+    return minutesToTime(parseTime(marks[0]) + workMinutesFor(key) + (actualBreak ?? BREAK_MINUTES));
   }
   function adjustedExit(marks) {
     const offset = exitOffset(marks);
@@ -354,11 +359,11 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
   function exitOffset(marks) {
     if (!marks.length) return null;
     const entryMinutes = parseTime(marks[0]);
-    let normalOffset = parseTime(expectedExit(marks)) - entryMinutes;
+    let normalOffset = parseTime(expectedExit(marks, dateKey(today))) - entryMinutes;
     if (normalOffset < 0) normalOffset += 1440;
     const balanceBeforeToday = useBalanceForExit ? completedMonthEntries
       .filter(([key]) => key !== dateKey(today))
-      .reduce((sum, [, record]) => sum + workedMinutes(record.marks) - WORK_MINUTES, 0) : 0;
+      .reduce((sum, [key, record]) => sum + workedMinutes(record.marks) - workMinutesFor(key), 0) : 0;
     return normalOffset - balanceBeforeToday;
   }
   function minutesUntilExit(marks) {
@@ -441,8 +446,9 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
       const marks = days[key]?.marks || [];
       const complete = marks.length === 4;
       const worked = workedMinutes(marks);
-      const balance = complete ? worked - WORK_MINUTES : null;
-      const companyBalance = complete ? saldoDia(marks) : null;
+      const targetMinutes = workMinutesFor(key);
+      const balance = complete ? worked - targetMinutes : null;
+      const companyBalance = complete ? saldoDia(marks, targetMinutes) : null;
       return [
         new Intl.DateTimeFormat('pt-BR').format(date),
         new Intl.DateTimeFormat('pt-BR', { weekday: 'long' }).format(date),
@@ -458,13 +464,13 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
     const rangeEntries = Object.entries(days).filter(([key, record]) => key >= startValue && key <= endValue && record.marks?.length);
     const rangeWorked = rangeEntries.reduce((sum, [, record]) => sum + workedMinutes(record.marks), 0);
     const rangeComplete = rangeEntries.filter(([, record]) => record.marks.length === 4);
-    const rangeBalance = rangeComplete.reduce((sum, [, record]) => sum + workedMinutes(record.marks) - WORK_MINUTES, 0);
-    const rangeCompanyBalance = saldoMes(rangeComplete.map(([, record]) => record.marks));
+    const rangeBalance = rangeComplete.reduce((sum, [key, record]) => sum + workedMinutes(record.marks) - workMinutesFor(key), 0);
+    const rangeCompanyBalance = rangeComplete.reduce((sum, [key, record]) => sum + saldoDia(record.marks, workMinutesFor(key)), 0);
     const balanceText = rangeComplete.length ? `${rangeBalance >= 0 ? '+' : '−'}${formatDuration(Math.abs(rangeBalance))}` : 'Sem dias completos';
     const companyBalanceText = rangeComplete.length ? `${rangeCompanyBalance >= 0 ? '+' : '−'}${formatDuration(Math.abs(rangeCompanyBalance))}` : 'Sem dias completos';
     const summary = XLSX.utils.aoa_to_sheet([
       ['RESUMO DO PERÍODO', `${new Intl.DateTimeFormat('pt-BR').format(new Date(`${startValue}T12:00:00`))} a ${new Intl.DateTimeFormat('pt-BR').format(new Date(`${endValue}T12:00:00`))}`],
-      ['Carga diária', formatDuration(WORK_MINUTES)],
+      ['Carga diária', `${formatDuration(DEFAULT_WORK_MINUTES)} até ${new Intl.DateTimeFormat('pt-BR').format(new Date(`${workEffectiveFrom}T12:00:00`))}; depois ${formatDuration(workMinutes)}`],
       ['Horas trabalhadas', formatDuration(rangeWorked)],
       ['Dias com quatro batidas', rangeComplete.length],
       ['Saldo acumulado', balanceText],
@@ -498,8 +504,9 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
       const marks = days[key]?.marks || [];
       const complete = marks.length === 4;
       const worked = workedMinutes(marks);
-      const balance = complete ? worked - WORK_MINUTES : null;
-      const companyBalance = complete ? saldoDia(marks) : null;
+      const targetMinutes = workMinutesFor(key);
+      const balance = complete ? worked - targetMinutes : null;
+      const companyBalance = complete ? saldoDia(marks, targetMinutes) : null;
       return `<tr><td>${escapeHtml(new Intl.DateTimeFormat('pt-BR').format(date))}</td><td>${escapeHtml(new Intl.DateTimeFormat('pt-BR', { weekday: 'long' }).format(date))}</td><td>${escapeHtml(marks[0] || '—')}</td><td>${escapeHtml(marks[1] || '—')}</td><td>${escapeHtml(marks[2] || '—')}</td><td>${escapeHtml(marks[3] || '—')}</td><td>${marks.length ? escapeHtml(formatDuration(worked)) : '—'}</td><td>${balance == null ? '—' : escapeHtml(formatBalanceCompact(balance))}</td><td>${companyBalance == null ? '—' : escapeHtml(formatBalanceCompact(companyBalance))}</td><td>${complete ? 'Completo' : marks.length ? 'Incompleto' : 'Sem batidas'}</td></tr>`;
     }).join('');
     const person = escapeHtml((isViewingOwnData ? profile.name : activeUser.full_name) || activeUser.email || 'Usuário');
@@ -510,7 +517,7 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
     }
     reportWindow.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório mensal - ${escapeHtml(monthName(month))}</title><style>
       body{font:12px Arial,sans-serif;color:#24343a;padding:28px}h1{font-size:22px;margin:0 0 5px}p{color:#66757b;margin:5px 0 20px}.stats{display:flex;gap:12px;margin:18px 0}.stats div{border:1px solid #dce5e4;border-radius:8px;padding:12px;flex:1}.stats strong{display:block;font-size:17px;margin-top:5px}table{width:100%;border-collapse:collapse;font-size:10px}th,td{border:1px solid #dfe5e5;padding:7px 5px;text-align:left}th{background:#f0f4f3}footer{margin-top:20px;color:#738187;font-size:10px}@media print{body{padding:0}@page{size:landscape;margin:12mm}}</style></head><body>
-      <h1>Relatório mensal de ponto</h1><p>${escapeHtml(person)} · ${escapeHtml(monthName(month))} · Jornada diária prevista: ${escapeHtml(formatDuration(WORK_MINUTES))}</p>
+      <h1>Relatório mensal de ponto</h1><p>${escapeHtml(person)} · ${escapeHtml(monthName(month))} · Jornada conforme vigência: ${escapeHtml(formatDuration(DEFAULT_WORK_MINUTES))} até ${escapeHtml(new Intl.DateTimeFormat('pt-BR').format(new Date(`${workEffectiveFrom}T12:00:00`)))}; depois ${escapeHtml(formatDuration(workMinutes))}</p>
       <div class="stats"><div>Horas trabalhadas<strong>${escapeHtml(formatDuration(totalWorked))}</strong></div><div>Dias completos<strong>${workedDays}</strong></div><div>Saldo normal<strong>${workedDays ? escapeHtml(formatBalanceCompact(monthlyBalance)) : '—'}</strong></div><div>Saldo Aristocrata (empresa)<strong>${workedDays ? escapeHtml(formatBalanceCompact(companyMonthlyBalance)) : '—'}</strong></div></div>
       <table><thead><tr><th>Data</th><th>Dia</th><th>Entrada</th><th>Saída almoço</th><th>Volta almoço</th><th>Saída</th><th>Horas</th><th>Saldo normal</th><th>Aristocrata</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>
       <footer>Gerado pelo Ponto. O intervalo de almoço não conta como hora trabalhada. No saldo Aristocrata, diferenças diárias de até 10 minutos em qualquer direção zeram; acima desse limite, conta o saldo inteiro.</footer>
@@ -718,8 +725,8 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
       <div className={`calendar-card calendar-view-${calendarView}`}>
         {calendarView !== 'day' && <div className="weekdays">{(calendarView === 'week' ? calendarDays : ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']).map((d) => <div key={typeof d === 'string' ? d : dateKey(d)}>{typeof d === 'string' ? d : new Intl.DateTimeFormat('pt-BR', { weekday: 'short', day: 'numeric' }).format(d)}</div>)}</div>}
         <div className="calendar-grid">{calendarDays.map((day, idx) => {
-          const key = dateKey(day); const inMonth = calendarView !== 'month' || day.getMonth() === month.getMonth(); const isToday = key === dateKey(today); const record = days[key]; const marks = record?.marks || []; const progress = workedMinutes(marks); const completed = marks.length === 4; const balance = progress - WORK_MINUTES; const companyBalance = saldoDia(marks); const holiday = holidays[key];
-          if (calendarView === 'day') return <DayViewCard key={key} date={day} marks={marks} holiday={holiday} onSave={(nextMarks) => saveMarks(key, nextMarks)} workedMinutes={workedMinutes} expectedExit={expectedExit} onRegisterNow={(nextMarks) => saveMarks(key, nextMarks)} workMinutes={WORK_MINUTES} />;
+          const key = dateKey(day); const dayWorkMinutes = workMinutesFor(key); const inMonth = calendarView !== 'month' || day.getMonth() === month.getMonth(); const isToday = key === dateKey(today); const record = days[key]; const marks = record?.marks || []; const progress = workedMinutes(marks); const completed = marks.length === 4; const balance = progress - dayWorkMinutes; const companyBalance = saldoDia(marks, dayWorkMinutes); const holiday = holidays[key];
+          if (calendarView === 'day') return <DayViewCard key={key} date={day} marks={marks} holiday={holiday} onSave={(nextMarks) => saveMarks(key, nextMarks)} workedMinutes={workedMinutes} expectedExit={(nextMarks) => expectedExit(nextMarks, key)} onRegisterNow={(nextMarks) => saveMarks(key, nextMarks)} workMinutes={dayWorkMinutes} />;
           return <button key={`${key}-${idx}`} className={`day-cell ${inMonth ? '' : 'outside'} ${isToday ? 'is-today' : ''} ${holiday ? 'is-holiday' : ''}`} onClick={() => { setCalendarFocus(day); if (calendarView === 'month') setMonth(new Date(day.getFullYear(), day.getMonth(), 1)); setSelected(day); }} aria-label={`${dayLong(day)}${holiday ? `, feriado ${holiday}` : ''}`}>
             <span className="day-number">{day.getDate()}</span>{holiday && <span className="holiday-dot" />}{completed ? <span className={`day-status day-balance ${balance > 0 ? 'positive' : balance < 0 ? 'negative' : 'neutral'}`} title={`Saldo normal: ${formatBalanceCompact(balance)} · Aristocrata: ${formatBalanceCompact(companyBalance)}`} aria-label={`Saldo normal ${formatBalanceCompact(balance)}`}><i /></span> : marks.length ? <span className="day-status"><i />{progress ? formatDuration(progress) : 'Em andamento'}</span> : <span className="day-empty">{holiday ? 'Feriado' : ' '}</span>}
           </button>;
@@ -736,16 +743,17 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
           const key = dateKey(day);
           const marks = days[key]?.marks || [];
           const minutes = workedMinutes(marks);
-          const balance = minutes - WORK_MINUTES;
-          const companyBalance = saldoDia(marks);
+          const dayWorkMinutes = workMinutesFor(key);
+          const balance = minutes - dayWorkMinutes;
+          const companyBalance = saldoDia(marks, dayWorkMinutes);
           const status = marks.length !== 4 ? 'partial' : balance < 0 ? 'below' : balance === 0 ? 'exact' : 'above';
           const balanceLabel = marks.length === 4 ? `Saldo normal ${formatBalanceCompact(balance)}; Aristocrata ${formatBalanceCompact(companyBalance)}` : 'Dia em andamento';
-          return <div className="chart-column" key={key} role="img" tabIndex="0" aria-label={`${day.getDate()} de ${monthName(month)}: ${marks.length ? `${formatDuration(minutes)} trabalhadas. ${balanceLabel}.` : 'sem registros'}`}><div className="chart-tooltip" aria-hidden="true"><strong>{marks.length ? formatDuration(minutes) : 'Sem registros'}</strong><span>{marks.length ? 'trabalhadas' : 'neste dia'}</span>{marks.length === 4 && <small>Normal {formatBalanceCompact(balance)} · empresa {formatBalanceCompact(companyBalance)}</small>}</div><div className={`chart-bar ${status}`} style={{ height: `${Math.max(minutes ? Math.min(minutes / (WORK_MINUTES * 1.5) * 100, 100) : 0, minutes ? 4 : 1)}%` }} /><span className="chart-label">{day.getDate()}</span></div>;
+          return <div className="chart-column" key={key} role="img" tabIndex="0" aria-label={`${day.getDate()} de ${monthName(month)}: ${marks.length ? `${formatDuration(minutes)} trabalhadas. ${balanceLabel}.` : 'sem registros'}`}><div className="chart-tooltip" aria-hidden="true"><strong>{marks.length ? formatDuration(minutes) : 'Sem registros'}</strong><span>{marks.length ? 'trabalhadas' : 'neste dia'}</span>{marks.length === 4 && <small>Normal {formatBalanceCompact(balance)} · empresa {formatBalanceCompact(companyBalance)}</small>}</div><div className={`chart-bar ${status}`} style={{ height: `${Math.max(minutes ? Math.min(minutes / (dayWorkMinutes * 1.5) * 100, 100) : 0, minutes ? 4 : 1)}%` }} /><span className="chart-label">{day.getDate()}</span></div>;
         })}
-      </div><div className="chart-axis"><span>0h</span><span>Meta diária: {formatDuration(WORK_MINUTES)}</span></div><div className="chart-legend"><span><i className="below"/>Abaixo da carga</span><span><i className="exact"/>Carga cumprida</span><span><i className="above"/>Acima da carga</span></div></div>
+      </div><div className="chart-axis"><span>0h</span><span>Meta diária conforme data</span></div><div className="chart-legend"><span><i className="below"/>Abaixo da carga</span><span><i className="exact"/>Carga cumprida</span><span><i className="above"/>Acima da carga</span></div></div>
     </section>}
 
-    {currentPage === 'clock' && isMasterAdmin && <section className="page-panel work-settings"><div><p className="eyebrow">ADMINISTRAÇÃO</p><h2>Carga horária global</h2><p>Esta jornada vale para todas as contas e atualiza os saldos e previsões.</p></div><form onSubmit={saveWorkMinutes}><label>Jornada diária <input type="time" value={workMinutesInput} onChange={(event) => setWorkMinutesInput(event.target.value)} required /></label><button className="tool-button primary" type="submit" disabled={workMinutesBusy}>{workMinutesBusy ? 'Salvando…' : 'Salvar para todos'}</button>{(workMinutesError || workMinutesMessage) && <p className={`sheet-feedback ${workMinutesError ? 'error' : ''}`} role="status">{workMinutesError || workMinutesMessage}</p>}</form></section>}
+    {currentPage === 'clock' && isMasterAdmin && <section className="page-panel work-settings"><div><p className="eyebrow">ADMINISTRAÇÃO</p><h2>Jornada de trabalho global</h2><p>Antes da vigência, permanece 8h48. A nova jornada vale para todas as contas a partir da data escolhida.</p></div><form onSubmit={saveWorkMinutes}><label>Começa em <input type="date" value={workEffectiveFrom} onChange={(event) => setWorkEffectiveFrom(event.target.value)} required /></label><label>Jornada diária <input type="time" value={workMinutesInput} onChange={(event) => setWorkMinutesInput(event.target.value)} required /></label><button className="tool-button primary" type="submit" disabled={workMinutesBusy}>{workMinutesBusy ? 'Salvando…' : 'Salvar para todos'}</button>{(workMinutesError || workMinutesMessage) && <p className={`sheet-feedback ${workMinutesError ? 'error' : ''}`} role="status">{workMinutesError || workMinutesMessage}</p>}</form></section>}
 
     {currentPage==='report'&&<section className="monthly-report-section report-page" id="month-report"><div className="section-heading report-heading"><div><p className="eyebrow">FECHAMENTO</p><h2>Relatório de {monthName(month)}</h2></div><button className="tool-button primary" onClick={exportMonthlyPdf}><FileText size={15} />Exportar PDF</button></div>
       <div className="report-table-card"><div className="report-summary-grid"><div><span>Horas trabalhadas</span><strong>{formatDuration(totalWorked)}</strong></div><div><span>Dias completos</span><strong>{workedDays}</strong></div><div><span>Saldo normal</span><strong className={monthlyBalance < 0 ? 'negative-text' : ''}>{workedDays ? formatBalanceCompact(monthlyBalance) : '—'}</strong></div><div><span>Saldo Aristocrata (empresa)</span><strong className={companyMonthlyBalance < 0 ? 'negative-text' : ''}>{workedDays ? formatBalanceCompact(companyMonthlyBalance) : '—'}</strong></div></div></div>
@@ -760,7 +768,7 @@ function ClockApp({ session, darkMode, setDarkMode, installPrompt, setInstallPro
     <footer className="footer"><span className="footer-note">Feito para uma rotina mais leve.</span><span className="footer-credit">Desenvolvido por <a href="https://github.com/gaas-lab" target="_blank" rel="noopener noreferrer">gaaslab</a></span><span className="footer-sync"><i /> Seus dados sincronizam com segurança</span></footer>
     {syncError && <div className="auth-message error" role="status">Falha ao sincronizar seus pontos: {syncError}</div>}
 
-    {selected && <DayModal date={selected} record={openDay} holiday={holidays[dateKey(selected)]} onClose={() => setSelected(null)} onSaveMarks={(marks) => saveMarks(dateKey(selected), marks)} expected={expectedExit(openDay.marks)} worked={workedMinutes(openDay.marks)} breakLength={breakLength(openDay.marks)} workMinutes={WORK_MINUTES} />}
+    {selected && <DayModal date={selected} record={openDay} holiday={holidays[dateKey(selected)]} onClose={() => setSelected(null)} onSaveMarks={(marks) => saveMarks(dateKey(selected), marks)} expected={expectedExit(openDay.marks, dateKey(selected))} worked={workedMinutes(openDay.marks)} breakLength={breakLength(openDay.marks)} workMinutes={workMinutesFor(dateKey(selected))} />}
     {profileOpen && <ProfileModal profile={profile} onSave={saveProfile} onClose={() => setProfileOpen(false)} />}
     {toast && <div className="toast"><span><Check size={15} /></span>{toast}</div>}
   </main>;
@@ -844,7 +852,7 @@ function DayModal({ date, record, holiday, onClose, onSaveMarks, expected, worke
     <div className="modal-progress"><div><span>Jornada registrada</span><strong>{formatDuration(worked)} <small>/ {formatDuration(workMinutes)}</small></strong></div><div className="mini-progress"><span style={{ width: `${Math.min(worked / workMinutes, 1) * 100}%` }} /></div></div>
     {expected && <div className="expected-banner"><span className="expected-icon"><Clock3 size={16} /></span><div><small>PREVISÃO DE SAÍDA</small><strong>{expected}<span>h</span></strong></div><span className="expected-caption">Entrada + jornada<br />+ 1h de almoço</span></div>}
     <form className="batch-marks-form" onSubmit={submit}><div className="batch-marks-heading"><strong>Horários do dia</strong><span>Preencha as batidas que já aconteceram</span></div><div className="batch-mark-list">{['Entrada', 'Saída para almoço', 'Volta do almoço', 'Saída'].map((label, index) => <div className="batch-mark-row" key={label}><label className="batch-mark-field"><span>{label}</span><input aria-label={label} type="time" value={times[index]} onChange={(event) => setTimes((current) => current.map((value, position) => position === index ? event.target.value : value))} /></label><button className="clear-mark-button" type="button" onClick={() => clearFrom(index)} disabled={!times[index]} aria-label={`Apagar ${label}`} title={index < 3 ? 'Apagar este horário e os seguintes' : `Apagar ${label}`}><X size={15} /></button></div>)}</div>{error && <p className="form-error">{error}</p>}<p className="form-hint"><Info size={13} />Deixe em branco os horários que ainda não aconteceram. Apagar uma batida também limpa as seguintes.</p><button className="add-button batch-save-button" type="submit">Salvar horários</button></form>
-    {marks.length === 4 && <div className="balance-pair"><div className={`balance-banner ${worked - workMinutes >= 0 ? 'positive' : 'negative'}`}><div className="balance-icon">{worked - workMinutes >= 0 ? <Check size={17} /> : <Clock3 size={17} />}</div><div><small>SALDO NORMAL DO DIA</small><strong>{formatBalanceCompact(worked - workMinutes)}</strong><span>{worked - workMinutes >= 0 ? 'Hora extra' : 'Horas devidas'}</span></div><span className="balance-worked">{formatDuration(worked)} trabalhadas</span></div><div className={`balance-banner company-balance ${saldoDia(marks) >= 0 ? 'positive' : 'negative'}`}><div className="balance-icon"><Clock3 size={17} /></div><div><small>SALDO ARISTOCRATA (EMPRESA)</small><strong>{formatBalanceCompact(saldoDia(marks))}</strong><span>Tolerância diária de 10 min; excedendo, conta o saldo inteiro</span></div></div></div>}
+    {marks.length === 4 && <div className="balance-pair"><div className={`balance-banner ${worked - workMinutes >= 0 ? 'positive' : 'negative'}`}><div className="balance-icon">{worked - workMinutes >= 0 ? <Check size={17} /> : <Clock3 size={17} />}</div><div><small>SALDO NORMAL DO DIA</small><strong>{formatBalanceCompact(worked - workMinutes)}</strong><span>{worked - workMinutes >= 0 ? 'Hora extra' : 'Horas devidas'}</span></div><span className="balance-worked">{formatDuration(worked)} trabalhadas</span></div><div className={`balance-banner company-balance ${saldoDia(marks, workMinutes) >= 0 ? 'positive' : 'negative'}`}><div className="balance-icon"><Clock3 size={17} /></div><div><small>SALDO ARISTOCRATA (EMPRESA)</small><strong>{formatBalanceCompact(saldoDia(marks, workMinutes))}</strong><span>Tolerância diária de 10 min; excedendo, conta o saldo inteiro</span></div></div></div>}
     <div className="modal-actions"><button className="done-button" onClick={onClose}>Concluir</button></div></section></div>;
 }
 
